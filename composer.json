@@ -14,7 +14,7 @@
     }
   ],
   "require": {
-    "rector/rector": "^2.3.9",
+    "rector/rector": "^2.9.6",
     "themehybrid/hybrid-phpcs-rules": "^1.0"
   },
   "repositories": [
