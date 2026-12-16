@@ -78,14 +78,15 @@ class Actions {
             foreach ( self::$tools as $name => $data ) {
                 fwrite( STDERR, "Processing '$name'\n" );
 
-                $ver_file        = self::$tools_bin_path . '/.' . $filesystem->name( $name ) . '-ver';
-                $ver_file_exists = file_exists( $ver_file );
-                $download_file   = ! $ver_file_exists || file_get_contents( $ver_file ) !== $data['ver'];
-                $force_download  = $ver_file_exists && $download_file;
+                $ver_file  = self::$tools_bin_path . '/.' . $filesystem->name( $name ) . '-ver';
+                $tool_path = self::$tools_bin_path . "/$name";
 
-                if ( $download_file || $force_download ) {
+                if ( self::needsDownload( $ver_file, $tool_path, $data['ver'] ) ) {
+                    self::downloadFile( $data['url'], $tool_path, file_exists( $tool_path ) );
+
+                    // Recorded only once the tool is in place, so a failed
+                    // download is retried on the next run.
                     $filesystem->writeContent( $data['ver'], $ver_file );
-                    self::downloadFile( $data['url'], self::$tools_bin_path . "/$name", $force_download );
                 } else {
                     fwrite( STDERR, sprintf( "- skipped (%s version already exists).\n", $data['ver'] ) );
                 }
@@ -113,32 +114,61 @@ class Actions {
         }
     }
 
+    /**
+     * Whether a tool must be downloaded: its recorded version differs from
+     * the wanted one, or the tool file itself is missing.
+     */
+    public static function needsDownload( string $ver_file, string $tool_path, string $ver ): bool {
+        return ! file_exists( $tool_path )
+            || ! file_exists( $ver_file )
+            || file_get_contents( $ver_file ) !== $ver;
+    }
+
+    /**
+     * Downloads a tool and puts it in place only when it arrived whole.
+     *
+     * The download goes to a temporary file first. A phar must open with a
+     * valid signature, which a connection cut short never has. Throws on any
+     * failure and leaves the existing file untouched.
+     */
     public static function downloadFile( $url, $file_path, $force_download ) {
         fwrite( STDERR, sprintf( "%s.\n", $force_download ? '- updating' : '- downloading' ) );
-
-        if ( file_exists( $file_path ) && ! $force_download ) {
-            fwrite( STDERR, " skipped (already exists).\n" );
-            return;
-        }
-
-        $resource = fopen( $url, 'r' );
-        if ( $resource === false ) {
-            throw new \RuntimeException( "Could not connect to '$url'" );
-        }
-
-        $filesystem = new UtilFilesystem( new Filesystem() );
-
         fwrite( STDERR, "-- to path: '$file_path'.\n" );
 
-        if ( $force_download ) {
+        $filesystem = new UtilFilesystem( new Filesystem() );
+        $content    = @file_get_contents( $url );
+
+        if ( $content === false || $content === '' ) {
+            throw new \RuntimeException( "Could not download '$url'." );
+        }
+
+        // Phar wants a .phar extension, so the temporary name keeps it.
+        $tmp_path = preg_replace( '/(\.phar)?$/', '.download$1', $file_path, 1 );
+
+        if ( ! $filesystem->writeContent( $content, $tmp_path ) ) {
+            throw new \RuntimeException( "Could not write '$tmp_path'." );
+        }
+
+        if ( str_ends_with( $file_path, '.phar' ) ) {
+            try {
+                $phar = new \Phar( $tmp_path );
+                unset( $phar );
+            } catch ( \Throwable $e ) {
+                @unlink( $tmp_path );
+
+                throw new \RuntimeException( "The download from '$url' is not a valid phar (" . strlen( $content ) . " bytes): {$e->getMessage()}" );
+            }
+        }
+
+        if ( file_exists( $file_path ) ) {
             $filesystem->unlinkOrRemove( $file_path );
         }
 
-        if ( $filesystem->writeContent( file_get_contents( $url ), $file_path ) ) {
-            fwrite( STDERR, sprintf( "--- successfully %s\n", $force_download ? 'updated' : 'downloaded' ) );
-        } else {
-            fwrite( STDERR, sprintf( "--- failed to %s\n", $force_download ? 'update' : 'download' ) );
+        if ( ! rename( $tmp_path, $file_path ) ) {
+            throw new \RuntimeException( "Could not move '$tmp_path' to '$file_path'." );
         }
+
+        fwrite( STDERR, sprintf( "--- successfully %s\n", $force_download ? 'updated' : 'downloaded' ) );
     }
 
 }
